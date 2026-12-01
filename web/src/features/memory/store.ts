@@ -6,16 +6,26 @@ import { contextLimit, KEEP_RECENT_TURNS, TRIGGER_TURNS, sessionTokens } from '.
 import { advanceWatermark, consolidateSession, messageCount } from './consolidate.js'
 import {
   deleteMemoryFile,
+  isGlobalPath,
   loadLastRun,
   loadMemoryFiles,
   loadWatermarks,
+  migrateLegacyMemoryFiles,
   normalizePath,
   pathTitle,
   saveLastRun,
   saveMemoryFile,
   saveWatermarks,
+  storeKey,
   type MemoryFile,
 } from './files.js'
+
+/**
+ * 内置角色 Gaia 的 id。
+ * 与 features/roles/contract.ts 的 DEFAULT_ROLE_ID 必须一致 —— 积木之间禁止互相 import，
+ * 所以这里只能各写一份；改那边的常量时记得同步这里。
+ */
+const BUILTIN_ROLE_ID = 'gaia'
 import { deleteSummary, loadSummaries, saveSummary, splitTurns, type SummaryRecord } from './storage.js'
 import { buildSummaryText, turnsToCompress } from './summarize.js'
 import { CARD_SYSTEM_PROMPT, buildCardInput, parseCard, type SessionCard } from './card.js'
@@ -64,6 +74,8 @@ export const openMemoryPanel = (): void => setState({ panelOpen: true })
 export const closeMemoryPanel = (): void => setState({ panelOpen: false })
 
 export const initMemory = async (): Promise<void> => {
+  // 旧数据没有角色归属：一次性归给内置角色 Gaia（/profile.md 与 /preferences.md 保持全局）
+  await migrateLegacyMemoryFiles(BUILTIN_ROLE_ID)
   const [records, files, watermarks, lastRun, cards, seeds] = await Promise.all([
     loadSummaries(),
     loadMemoryFiles(),
@@ -85,6 +97,15 @@ export const initMemory = async (): Promise<void> => {
 
 export const memoryFiles = (): MemoryFile[] => useMemory.getState().files
 
+/**
+ * 当前角色能看到的长期记忆：全局文件（画像 / 偏好）+ 本角色的文件。
+ * 注入、召回、记忆面板都必须用它，直接用 memoryFiles() 会把别的角色的记忆一起带上。
+ */
+export const memoryFilesFor = (roleId: string | undefined): MemoryFile[] =>
+  useMemory
+    .getState()
+    .files.filter((file) => file.roleId === undefined || file.roleId === roleId)
+
 /** 会话档案卡（没有就是 undefined） */
 export const cardOf = (sessionId: string): SessionCard | undefined =>
   useMemory.getState().cards[sessionId]
@@ -97,11 +118,13 @@ const pickList = (value: unknown): string[] =>
     : []
 
 /**
- * 记忆文件导入（角色卡夹带 / 面板用）：按 path 去重。
+ * 记忆文件导入（角色卡夹带 / 面板用）：按「角色 + path」去重。
  * 已存在同名文件一律跳过 —— 导入是「补一份新档案」，不该覆盖用户自己攒的记忆。
+ * roleId 是这批记忆的归属角色；/profile.md 与 /preferences.md 例外，始终全局。
  */
 export const importMemoryFiles = async (
-  incoming: unknown[]
+  incoming: unknown[],
+  roleId: string | undefined
 ): Promise<{ written: number; skipped: number }> => {
   const current = [...useMemory.getState().files]
   let written = 0
@@ -119,7 +142,8 @@ export const importMemoryFiles = async (
     if (!content) {
       continue
     }
-    if (current.some((file) => file.path === path)) {
+    const owner = isGlobalPath(path) ? undefined : roleId
+    if (current.some((file) => file.path === path && file.roleId === owner)) {
       skipped += 1
       continue
     }
@@ -130,6 +154,7 @@ export const importMemoryFiles = async (
       aliases: pickList(item.aliases),
       content,
       updatedAt: Date.now(),
+      roleId: owner,
     }
     await saveMemoryFile(file)
     current.push(file)
@@ -217,7 +242,7 @@ export const applyCardExtras = async (payload: {
       seeded = await seedCardForRole(payload.roleId, card)
     }
   }
-  const result = await importMemoryFiles(payload.memoryFiles)
+  const result = await importMemoryFiles(payload.memoryFiles, payload.roleId)
   // 预置卡只有在「会话档案卡」开关打开时才注入：导入时就替用户打开，省得他以为没生效
   if (seeded && !useSettings.getState().sessionCard) {
     setSessionCard(true)
@@ -329,14 +354,37 @@ export const runConsolidation = async (
   }
   const count = messageCount(sessionId)
   setState({ consolidating: true })
+  // 整理只读写「本角色能看到的」记忆，跨角色的文件不参与，写完也不会覆盖它们
+  const roleId = chat().getSession(sessionId)?.roleIds?.[0] ?? activeRoleId()
   diagRecord('info', 'memory', `开始整理记忆（${mode}）`, `已整理到 ${state.watermarks[sessionId] ?? 0} / 共 ${count} 条`)
   try {
-    const { result, files } = await consolidateSession(sessionId, state.files, state.watermarks)
-    const watermarks = advanceWatermark(state.watermarks, sessionId, count)
+    const scoped = memoryFilesFor(roleId)
+    const outcome = await consolidateSession(sessionId, scoped, state.watermarks, roleId)
+    const { result, files, ok, nextWatermark } = outcome
+    if (!ok) {
+      // 模型输出读不出来：这批对话没被处理，水位与 lastRun 都不动，下次从同一条重试
+      diagRecord('warn', 'memory', '整理失败：模型输出无法解析，水位不推进')
+      if (mode === 'manual') {
+        showToast('整理失败：模型返回格式无法解析，稍后重试')
+      }
+      return 0
+    }
+    // 只把本角色这一份换掉：别的角色的文件原样留在库里
+    const untouched = state.files.filter(
+      (file) => file.roleId !== undefined && file.roleId !== roleId
+    )
+    const merged = [...untouched, ...files]
+    // 水位按本轮实际消化的条数推进（不是会话总条数），避免跳过没进模型的那一段
+    const watermarks = advanceWatermark(state.watermarks, sessionId, nextWatermark)
     const lastRun = { ...state.lastRun, [sessionId]: Date.now() }
     await Promise.all([saveWatermarks(watermarks), saveLastRun(lastRun)])
-    setState({ files, watermarks, lastRun })
-    diagRecord('info', 'memory', `整理完成：写入 ${result.written} 条`, result.files.join(' '))
+    setState({ files: merged, watermarks, lastRun })
+    diagRecord(
+      'info',
+      'memory',
+      `整理完成：写入 ${result.written} 条`,
+      `水位 ${state.watermarks[sessionId] ?? 0} → ${nextWatermark} / 共 ${count} 条　${result.files.join(' ')}`
+    )
     if (result.written > 0) {
       showToast(`已整理 ${result.written} 条记忆到 ${result.files.length} 个文件`)
     } else if (mode === 'manual') {
@@ -354,21 +402,32 @@ export const runConsolidation = async (
   }
 }
 
-/** 手动改一个记忆文件（面板里编辑后保存） */
+/** 手动改一个记忆文件（面板里编辑后保存）；归属角色沿用文件本身的，新建时落到当前角色 */
 export const upsertMemoryFile = async (file: MemoryFile): Promise<void> => {
-  const next = { ...file, updatedAt: Date.now() }
+  const roleId = isGlobalPath(file.path) ? undefined : (file.roleId ?? activeRoleId())
+  const next: MemoryFile = { ...file, roleId, updatedAt: Date.now() }
   await saveMemoryFile(next)
   const files = useMemory.getState().files
   setState({
-    files: files.some((item) => item.path === next.path)
-      ? files.map((item) => (item.path === next.path ? next : item))
+    files: files.some((item) => storeKey(item.roleId, item.path) === storeKey(roleId, next.path))
+      ? files.map((item) =>
+          storeKey(item.roleId, item.path) === storeKey(roleId, next.path) ? next : item
+        )
       : [...files, next],
   })
 }
 
-export const removeMemoryFile = async (path: string): Promise<void> => {
-  await deleteMemoryFile(path)
-  setState({ files: useMemory.getState().files.filter((item) => item.path !== path) })
+export const removeMemoryFile = async (
+  roleId: string | undefined,
+  path: string
+): Promise<void> => {
+  const owner = isGlobalPath(path) ? undefined : roleId
+  await deleteMemoryFile(owner, path)
+  setState({
+    files: useMemory
+      .getState()
+      .files.filter((item) => storeKey(item.roleId, item.path) !== storeKey(owner, path)),
+  })
 }
 
 /** 空闲后自动整理（做梦）：每轮结束重新计时，2 分钟没新动静就跑一次 */

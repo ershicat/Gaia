@@ -8,6 +8,7 @@ import {
 } from '../../platform/index.js'
 import { listModels } from '../../services/api/client.js'
 import { setApiKey, setModel, useSettings } from '../../services/settings.js'
+import { contextLimitFor } from './limits.js'
 import { DEEPSEEK, providerById, type Provider } from './registry.js'
 
 const STORAGE_KEY = 'gaia:providers'
@@ -112,8 +113,11 @@ const buildTarget = (state: ProvidersState): ApiTarget => {
   const provider: Provider = providerById(state.providerId)
   const protocol: ApiProtocol = provider.editable ? state.customProtocol : provider.protocol
   const anthropicNative = protocol === 'anthropic'
+  // 当前这一格实际会发的模型名：上限按它算，切模型时上下文 % 与压缩阈值一起跟着走
+  const model = state.models[state.providerId] ?? provider.fixedModels?.[0] ?? ''
   return {
     name: provider.name,
+    providerId: provider.id,
     protocol,
     baseUrl: provider.editable ? state.customBase.trim() : provider.baseUrl,
     chatPath: provider.editable
@@ -131,8 +135,13 @@ const buildTarget = (state: ProvidersState): ApiTarget => {
     voiceBase: provider.voiceBase,
     balancePath: provider.balancePath,
     models: modelChoices(state, provider),
-    contextLimit: provider.contextLimit,
+    contextLimit: contextLimitFor(provider.id, model, provider.contextLimit),
     serverTools: provider.serverTools,
+    // 自定义网关的协议由用户选：选 Anthropic 原生才吃 base64 PDF，选 OpenAI 兼容只发图片
+    attachments:
+      provider.editable && anthropicNative
+        ? { mode: 'inline', pdf: true, office: false }
+        : provider.attachments,
   }
 }
 

@@ -70,13 +70,25 @@ export const AssistantMessage = memo(function AssistantMessage({
           />
         )}
         {answer ? (
-          <Markdown
-            className="ds-assistant-message-main-content"
-            content={answer.markdown}
-            loading={streaming}
-            cacheKey={message.id}
-            disableLink={false}
-            sources={view.sources}
+          <Slot
+            name="message.body"
+            payload={{
+              message,
+              sessionId,
+              markdown: answer.markdown,
+              streaming,
+              sources: view.sources,
+            }}
+            fallback={
+              <Markdown
+                className="ds-assistant-message-main-content"
+                content={answer.markdown}
+                loading={streaming}
+                cacheKey={message.id}
+                disableLink={false}
+                sources={view.sources}
+              />
+            }
           />
         ) : null}
         {waiting ? (

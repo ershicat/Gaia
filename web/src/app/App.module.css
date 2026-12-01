@@ -52,11 +52,24 @@
   text-align: center;
 }
 
+/*
+ * 100vh 打底，dvh 只在支持的引擎上覆盖。
+ * Chromium < 108（Android 11 自带 WebView 97 一类老内核）不认识 dvh：整条 height 声明作废，
+ * 而 fixed 元素这里又没有 bottom，根节点高度直接塌成 0 —— 页面上什么都没有，就是白屏。
+ */
 @media not all and (min-width: 768px) {
   .frame {
     position: fixed;
     top: var(--app-viewport-top, 0px);
     bottom: auto;
-    height: var(--app-viewport-height, 100dvh);
+    height: var(--app-viewport-height, 100vh);
+  }
+}
+
+@supports (height: 100dvh) {
+  @media not all and (min-width: 768px) {
+    .frame {
+      height: var(--app-viewport-height, 100dvh);
+    }
   }
 }

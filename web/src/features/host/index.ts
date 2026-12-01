@@ -2,8 +2,10 @@ import {
   defineBlock,
   emit,
   handleBack,
+  registerFileDeleter,
   registerFileSink,
   registerFileSharer,
+  registerKeepAlive,
   setApiOrigin,
   setAppVersion,
   setFlags,
@@ -74,6 +76,14 @@ export const host = defineBlock({
     // 落盘后直接拉起转发（诊断日志发给开发者）
     registerFileSharer((name, base64) => {
       bridge().shareFile?.(name, base64)
+    })
+    // 轮换清理：自动备份只留最近几份，旧的由原生从「下载/Gaia」删掉
+    registerFileDeleter((name) => {
+      bridge().deleteSavedFile?.(name)
+    })
+    // 后台输出：生成期间让原生保活（前台服务 + 唤醒锁），切走/黑屏时不断流
+    registerKeepAlive((on) => {
+      bridge().keepAlive?.(on)
     })
     // 本应用不发送风控字段；这是全局策略，由装配层决定
     setSafetyCheck(false)

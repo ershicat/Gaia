@@ -51,9 +51,28 @@ export type ApiProtocol = 'anthropic' | 'openai'
 /** 鉴权头：Anthropic 系用 x-api-key，OpenAI 系用 Bearer */
 export type ApiAuth = 'x-api-key' | 'bearer'
 
+/**
+ * 附件怎么发出去，只有三种方式：
+ * - files-api：先 POST 上传拿 file_id，请求里只带 id（DeepSeek 的 Files API，唯一支持 Office 文档版面解析的）
+ * - inline：把原件 base64 塞进请求体的内容块（各家图片都这么发；Anthropic 原生还能发 PDF）
+ * - none：这个服务商没有可用的附件通道
+ */
+export type AttachmentMode = 'files-api' | 'inline' | 'none'
+
+/** 当前服务商能发什么：决定「+」入口开不开、选中的文件能不能进这一轮 */
+export interface AttachmentCapability {
+  mode: AttachmentMode
+  /** inline 模式下能否直接发 PDF（Anthropic 原生可以，OpenAI 兼容对话接口不行） */
+  pdf: boolean
+  /** 能否发 Office 文档（doc/docx/ppt/pptx）；只有 Files API 的版面解析认这些 */
+  office: boolean
+}
+
 export interface ApiTarget {
   /** 显示名，只用于提示文案 */
   name: string
+  /** 服务商稳定 id（如 deepseek / openai / custom），供只读判断用；不参与请求 */
+  providerId: string
   protocol: ApiProtocol
   /** 例如 https://api.deepseek.com、https://api.openai.com/v1 */
   baseUrl: string
@@ -74,15 +93,48 @@ export interface ApiTarget {
   contextLimit: number
   /** 是否发送 DeepSeek 专属的服务端工具（deepseek_read_url / deepseek_web_search） */
   serverTools: boolean
+  /** 附件通道；缺省按 files-api（老调用方与 DeepSeek 默认路径不变） */
+  attachments?: AttachmentCapability
 }
 
 let apiTarget: ApiTarget | null = null
+const apiTargetListeners = new Set<() => void>()
 
 export const setApiTarget = (target: ApiTarget | null): void => {
   apiTarget = target
+  // 只读订阅：状态栏等展示层用它跟随服务商切换重渲染，不参与请求
+  for (const listener of apiTargetListeners) {
+    listener()
+  }
+}
+
+/** 订阅接口目标变更；返回取消订阅函数。 */
+export const subscribeApiTarget = (listener: () => void): (() => void) => {
+  apiTargetListeners.add(listener)
+  return () => {
+    apiTargetListeners.delete(listener)
+  }
 }
 
 export const currentApiTarget = (): ApiTarget | null => apiTarget
+
+/**
+ * 当前服务商的附件能力。
+ * 没有选服务商（纯浏览器或老宿主）按 DeepSeek 默认走 files-api，与其余默认路径保持一致；
+ * 选了服务商但没声明 attachments 的，按「有 filePath 才能传」的老规则兜底。
+ */
+export const currentAttachmentCapability = (): AttachmentCapability => {
+  const target = apiTarget
+  if (!target) {
+    return { mode: 'files-api', pdf: true, office: true }
+  }
+  if (target.attachments) {
+    return target.attachments
+  }
+  return target.filePath
+    ? { mode: 'files-api', pdf: true, office: true }
+    : { mode: 'none', pdf: false, office: false }
+}
 
 /** 用户名：卡片变量 {{user}} 与"关于用户"段落用 */
 /** 统一日志出口：host 积木把它接到原生日志，其余积木只调 log() */

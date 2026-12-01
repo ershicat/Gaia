@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import type { ChatModel } from '../services/api/types.js'
 import type { Message, SessionSummary } from '../services/chat/types.js'
+import type { Source } from '../services/chat/view.js'
 import type { SessionFilter } from './filters.js'
 
 /**
@@ -25,8 +26,16 @@ export type SlotName =
   | 'message.meta.user'
   | 'message.actions'
   | 'message.footer'
+  /**
+   * 助手回复正文（气泡内容本身）。
+   * 上游默认渲染一个 Markdown；注册成 replace 的积木接管它（例如连续消息拆多条气泡）。
+   * 用 fallback 兜住：没人注册时与原来完全一致。
+   */
+  | 'message.body'
   /** 设置弹窗内的追加位（余额、备份等） */
   | 'settings.extra'
+  /** 「数据管理」页顶部的追加位（存储保护这类整行状态由积木注入） */
+  | 'settings.data.row'
   /** 应用根部的覆盖层：弹窗、半屏、整页，常驻挂载点（不随侧栏开合消失） */
   | 'app.overlay'
   /** 整个应用骨架：replace 时由 shell 积木接管整屏（界面=微信） */
@@ -64,7 +73,16 @@ export interface SlotPayloads {
   'message.meta.user': { message: Message; sessionId: string }
   'message.actions': { message: Message; sessionId: string }
   'message.footer': { message: Message; sessionId: string }
+  /** 正文：markdown 是已拼好的正文（流式时也在增长），sources 供引用角标解析 */
+  'message.body': {
+    message: Message
+    sessionId: string
+    markdown: string
+    streaming: boolean
+    sources: Source[]
+  }
   'settings.extra': Record<string, never>
+  'settings.data.row': Record<string, never>
   'app.overlay': Record<string, never>
   'app.root': Record<string, never>
   'shell.contacts': Record<string, never>

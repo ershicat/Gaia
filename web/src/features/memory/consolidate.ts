@@ -4,6 +4,7 @@ import { chat, diagRecord, hasChatBridge } from '../../platform/index.js'
 import { useSettings } from '../../services/settings.js'
 import { ARCHIVE_PREFIX, textOf } from './budget.js'
 import {
+  isGlobalPath,
   normalizePath,
   pathTitle,
   saveMemoryFile,
@@ -55,8 +56,15 @@ const listing = (files: MemoryFile[]): string =>
         .join('\n')
     : '(还没有文件)'
 
-/** 组装整理输入：当前记忆库 + 上次整理之后的新对话 */
-export const buildConsolidationInput = (files: MemoryFile[], newMessages: Message[]): string => {
+/** 组装整理输入：当前记忆库 + 上次整理之后的新对话
+ *
+ * 返回 `consumed`：这批新对话里**实际被消化掉**的条数（含没有文字、以后也产不出文字的消息）。
+ * 水位只能按它推进 —— 按「会话总条数」推进会跳过没进模型的那一段（见 consolidateSession 注释）。
+ */
+export const buildConsolidationInput = (
+  files: MemoryFile[],
+  newMessages: Message[]
+): { text: string; consumed: number } => {
   const profile = files.find((file) => file.path === '/profile.md')
   const preferences = files.find((file) => file.path === '/preferences.md')
   const others = files.filter(
@@ -67,19 +75,23 @@ export const buildConsolidationInput = (files: MemoryFile[], newMessages: Messag
   )
   let budget = MAX_NEW_CHARS
   const lines: string[] = []
-  for (const message of newMessages) {
+  let consumed = 0
+  for (let index = 0; index < newMessages.length; index += 1) {
     if (budget <= 0) {
       break
     }
+    const message = newMessages[index]
     const role = message.role === 'user' ? '用户' : '助手'
     const text = clip(textOf(message).replace(/\s+/g, ' ').trim(), message.role === 'user' ? 2000 : 800)
+    // 先记「已消化」再看内容：没有文字的消息（纯图片等）以后再整理也不会有内容
+    consumed = index + 1
     if (!text) {
       continue
     }
     lines.push(`${role}: ${text}`)
     budget -= text.length
   }
-  return [
+  const text = [
     '当前记忆库：',
     fileBlock('profile', profile),
     fileBlock('preferences', preferences),
@@ -92,6 +104,7 @@ export const buildConsolidationInput = (files: MemoryFile[], newMessages: Messag
     lines.length > 0 ? lines.join('\n') : '(没有新对话)',
     '</new_turns>',
   ].join('\n')
+  return { text, consumed }
 }
 
 interface WriteOp {
@@ -104,23 +117,28 @@ interface WriteOp {
 
 const asString = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
 
-/** 从模型输出里取 JSON；允许被代码块或前后说明包裹 */
-export const parseWrites = (raw: string): WriteOp[] => {
+/**
+ * 从模型输出里取 JSON；允许被代码块或前后说明包裹。
+ * `ok` 只表示「模型这轮的回答能不能读」：
+ *   - false：连 JSON 都找不到 / 解析失败 / 没有 writes 数组 → 这批对话没被处理，水位不能推进
+ *   - true：JSON 合法（writes 可以为空数组，也可以全部被过滤掉）→ 属于「确实没什么可记」
+ */
+export const parseWritesResult = (raw: string): { ops: WriteOp[]; ok: boolean } => {
   const text = raw.replace(/```(?:json)?/gi, '')
   const start = text.indexOf('{')
   const end = text.lastIndexOf('}')
   if (start < 0 || end <= start) {
-    return []
+    return { ops: [], ok: false }
   }
   let parsed: unknown
   try {
     parsed = JSON.parse(text.slice(start, end + 1))
   } catch {
-    return []
+    return { ops: [], ok: false }
   }
   const writes = (parsed as { writes?: unknown }).writes
   if (!Array.isArray(writes)) {
-    return []
+    return { ops: [], ok: false }
   }
   const ops: WriteOp[] = []
   for (const item of writes) {
@@ -155,8 +173,11 @@ export const parseWrites = (raw: string): WriteOp[] => {
       break
     }
   }
-  return ops
+  return { ops, ok: true }
 }
+
+/** 只要结果、不关心成败的旧入口 */
+export const parseWrites = (raw: string): WriteOp[] => parseWritesResult(raw).ops
 
 /** 把新行并进文件：按行去重，文件过长时丢最早的行 */
 export const mergeLines = (existing: string, incoming: string[]): string => {
@@ -180,39 +201,66 @@ export interface ConsolidateResult {
   files: string[]
 }
 
+export interface ConsolidateOutcome {
+  result: ConsolidateResult
+  files: MemoryFile[]
+  /** 模型输出是否可读。false = 这批对话没被处理，水位必须原地不动，下次重试 */
+  ok: boolean
+  /** 建议推进到的水位：按「实际喂进模型的消息条数」算，不是会话总数 */
+  nextWatermark: number
+}
+
 /**
  * 整理一个会话：把上次整理之后的新消息交给整理模型，按 JSON 写回记忆文件。
- * 失败抛错（调用方决定要不要提示用户）。
+ *
+ * 两条历史 bug 的成因与现在的规矩：
+ *  1. 早先写的是 `messages.slice(from).slice(-MAX_NEW_MESSAGES)`，取的是「最新 40 条」。
+ *     一次攒下超过 40 条时，中间那批**永远进不了模型**；而调用方把水位一口气推到会话总条数，
+ *     被跳过的那段就此永久丢失。现在改成从旧到新取 `[from, from+40)`，且水位只按 consumed 推进。
+ *  2. 早先解析失败返回空数组，与「确实没什么可记」无法区分，水位照样推进 → 内容静默丢失。
+ *     现在用 `ok` 区分，失败时 nextWatermark 保持 from。
+ *
+ * 网络/调用异常仍然抛错，由调用方 catch。
  */
 export const consolidateSession = async (
   sessionId: string,
   files: MemoryFile[],
-  watermarks: Record<string, number>
-): Promise<{ result: ConsolidateResult; files: MemoryFile[] }> => {
+  watermarks: Record<string, number>,
+  roleId: string | undefined
+): Promise<ConsolidateOutcome> => {
+  const from = watermarks[sessionId] ?? 0
   const settings = useSettings.getState()
   if (!settings.apiKey || !hasChatBridge()) {
-    return { result: { written: 0, files: [] }, files }
+    return { result: { written: 0, files: [] }, files, ok: false, nextWatermark: from }
   }
   const messages = chat().getMessages(sessionId)
-  const from = watermarks[sessionId] ?? 0
-  const fresh = messages.slice(from).slice(-MAX_NEW_MESSAGES)
+  // 从旧到新取一批，不跳批；没轮到的下次继续
+  const fresh = messages.slice(from, from + MAX_NEW_MESSAGES)
   if (fresh.length === 0) {
-    return { result: { written: 0, files: [] }, files }
+    return { result: { written: 0, files: [] }, files, ok: true, nextWatermark: from }
   }
   const input = buildConsolidationInput(files, fresh)
-  const raw = await generateText(settings.apiKey, consolidationModel(), SYSTEM_PROMPT, input)
-  const ops = parseWrites(raw)
+  const raw = await generateText(settings.apiKey, consolidationModel(), SYSTEM_PROMPT, input.text)
+  const parsed = parseWritesResult(raw)
+  const ops = parsed.ops
   diagRecord(
     'info',
     'memory',
-    `整理模型返回 ${raw.length} 字，解析出 ${ops.length} 个文件`,
+    `整理模型返回 ${raw.length} 字，解析${parsed.ok ? '成功' : '失败'}，${ops.length} 个文件（本轮消化 ${input.consumed} 条）`,
     raw.slice(0, 300)
   )
+  if (!parsed.ok) {
+    // 这批对话没处理成功：不写文件、不推水位，下次从同一条重试
+    return { result: { written: 0, files: [] }, files, ok: false, nextWatermark: from }
+  }
+  const nextWatermark = from + input.consumed
   const next = [...files]
   const touched: string[] = []
   let written = 0
   for (const op of ops) {
-    const index = next.findIndex((file) => file.path === op.path)
+    // 画像 / 偏好是全局的，其余写到当前角色名下
+    const owner = isGlobalPath(op.path) ? undefined : roleId
+    const index = next.findIndex((file) => file.path === op.path && file.roleId === owner)
     const existing = index >= 0 ? next[index] : undefined
     const content = mergeLines(existing?.content ?? '', op.lines)
     if (existing && content === existing.content) {
@@ -225,6 +273,7 @@ export const consolidateSession = async (
       aliases: op.aliases && op.aliases.length > 0 ? op.aliases : (existing?.aliases ?? []),
       content,
       updatedAt: Date.now(),
+      roleId: owner,
     }
     await saveMemoryFile(file)
     if (index >= 0) {
@@ -235,7 +284,7 @@ export const consolidateSession = async (
     touched.push(file.path)
     written += op.lines.length
   }
-  return { result: { written, files: touched }, files: next }
+  return { result: { written, files: touched }, files: next, ok: true, nextWatermark }
 }
 
 /** 记录水位：这个会话已整理到第几条消息 */

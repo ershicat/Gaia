@@ -19,17 +19,92 @@ export interface DiagEntry {
 const MAX_ENTRIES = 600
 /** 单条上限：堆栈保留头部，避免一条记录顶掉整个缓冲区 */
 const MAX_MESSAGE = 1500
+/**
+ * 落盘键：事件缓冲同时写 localStorage，Activity/WebView 被回收重建后历史事件还在。
+ * 只存诊断事件（不含对话正文与 Key），量小，不必走 IndexedDB 事务。
+ */
+const STORAGE_KEY = 'gaia:diag-log'
+/** 写盘合并窗口：连续写入时只落一次 */
+const PERSIST_DELAY_MS = 400
+
+/** 本次进程启动时刻：导出时用它区分「本次」与「上一次进程」的事件 */
+const PROCESS_START = Date.now()
 
 const entries: DiagEntry[] = []
 const listeners = new Set<() => void>()
 let version = 0
 let installed = false
+let restored = false
+let persistTimer = 0
 
 const notify = (): void => {
   version += 1
   for (const listener of [...listeners]) {
     listener()
   }
+}
+
+const isEntry = (value: unknown): value is DiagEntry => {
+  if (value === null || typeof value !== 'object') {
+    return false
+  }
+  const entry = value as Partial<DiagEntry>
+  return (
+    typeof entry.time === 'number' &&
+    (entry.level === 'info' || entry.level === 'warn' || entry.level === 'error') &&
+    typeof entry.scope === 'string' &&
+    typeof entry.message === 'string'
+  )
+}
+
+/** 把上次进程写下的事件接到缓冲区最前面；只做一次 */
+const restore = (): void => {
+  if (restored) {
+    return
+  }
+  restored = true
+  try {
+    const raw = globalThis.localStorage?.getItem(STORAGE_KEY)
+    if (!raw) {
+      return
+    }
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) {
+      return
+    }
+    const kept = parsed.filter(isEntry)
+    if (kept.length === 0) {
+      return
+    }
+    entries.unshift(...kept)
+    if (entries.length > MAX_ENTRIES) {
+      entries.splice(0, entries.length - MAX_ENTRIES)
+    }
+  } catch {
+    // 读不出来就按空缓冲区走，不影响本次记录
+  }
+}
+
+const persist = (): void => {
+  try {
+    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(entries))
+  } catch {
+    // 写不进去就只在内存里留着，不打断主流程
+  }
+}
+
+const schedulePersist = (): void => {
+  if (typeof window === 'undefined') {
+    persist()
+    return
+  }
+  if (persistTimer !== 0) {
+    return
+  }
+  persistTimer = window.setTimeout(() => {
+    persistTimer = 0
+    persist()
+  }, PERSIST_DELAY_MS)
 }
 
 /** 把任意抛出的值展开成一行可读文本 */
@@ -56,11 +131,13 @@ export const diagRecord = (
   message: string,
   detail?: unknown
 ): void => {
+  restore()
   const tail = detail === undefined || detail === '' ? '' : ` ${describeError(detail)}`
   entries.push({ time: Date.now(), level, scope, message: clip(`${message}${tail}`) })
   if (entries.length > MAX_ENTRIES) {
     entries.splice(0, entries.length - MAX_ENTRIES)
   }
+  schedulePersist()
   notify()
 }
 
@@ -69,13 +146,20 @@ export const diagError = (scope: string, error: unknown, message = '出错了'):
   diagRecord('error', scope, message, error)
 }
 
-export const diagEntries = (): readonly DiagEntry[] => entries
+export const diagEntries = (): readonly DiagEntry[] => {
+  restore()
+  return entries
+}
+
+/** 本次进程的启动时刻（毫秒）：导出时标出来，一眼能看出事件是不是跨进程留下的 */
+export const diagProcessStart = (): number => PROCESS_START
 
 /** 版本号：界面用它判断要不要重渲染，不用每次比较整个数组 */
 export const diagVersion = (): number => version
 
 export const diagClear = (): void => {
   entries.length = 0
+  persist()
   notify()
 }
 

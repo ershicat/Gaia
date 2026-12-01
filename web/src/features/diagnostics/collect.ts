@@ -2,7 +2,9 @@ import {
   apiOrigin,
   appVersion,
   chat,
+  currentApiTarget,
   diagEntries,
+  diagProcessStart,
   flagSnapshot,
   hasChatBridge,
 } from '../../platform/index.js'
@@ -83,6 +85,19 @@ export const sessionCount = (): string => {
   return `${chat().listSessions().length} 个会话`
 }
 
+/**
+ * 接口目标：**服务商**（协议 + 真实地址）比原生 apiBase 重要得多——
+ * 只打「官方默认」时，选了中转站的日志看不出到底发去了哪儿、走的是哪套协议。
+ */
+const apiTargetLine = (): string => {
+  const target = currentApiTarget()
+  if (!target) {
+    return apiOrigin('官方默认')
+  }
+  const protocol = target.protocol === 'anthropic' ? 'Anthropic 原生' : 'OpenAI 兼容'
+  return `${target.name}（${protocol}）${target.baseUrl}${target.chatPath}`
+}
+
 /** 当前设备与运行环境摘要，诊断页和导出文件共用 */
 export const collectSummary = async (): Promise<DiagRow[]> => {
   const ua = navigator.userAgent
@@ -97,7 +112,7 @@ export const collectSummary = async (): Promise<DiagRow[]> => {
     { label: '语言', value: `${navigator.language} / 界面 ${document.documentElement.lang}` },
     { label: '存储', value: await storageLine() },
     { label: 'API Key', value: maskedKey() },
-    { label: '接口地址', value: apiOrigin('官方默认') },
+    { label: '接口地址', value: apiTargetLine() },
     { label: '会话', value: sessionCount() },
     { label: '积木开关', value: flagLine() },
   ]
@@ -116,11 +131,15 @@ export const buildDiagText = async (): Promise<string> => {
   const rows = await collectSummary()
   const entries = diagEntries()
   const now = new Date()
+  // 事件缓冲跨进程保留，这里标出本次进程起点与「上一次进程留下」的条数
+  const processStart = diagProcessStart()
+  const carried = entries.filter((entry) => entry.time < processStart).length
   return [
     'Gaia 诊断日志',
     `导出时间: ${now.toLocaleString('zh-CN')}`,
     `UA: ${navigator.userAgent}`,
     ...rows.map((row) => `${row.label}: ${row.value}`),
+    `本次进程启动: ${new Date(processStart).toLocaleString('zh-CN')}（此前进程留下 ${carried} 条）`,
     '',
     `--- 事件（共 ${entries.length} 条）---`,
     ...entries.map((entry) => `[${clockOf(entry.time)}] ${entry.level} ${entry.scope} ${entry.message}`),

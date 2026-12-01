@@ -14,7 +14,7 @@ type MathHtmlResult = {
 
 const noop = () => {}
 
-/** KaTeX 渲染公式；出错时保留上次成功的结果（流式中公式未写完），没有则展示原文 */
+/** KaTeX 渲染公式；出错时保留上次成功的结果（流式中公式未写完），没有则不显示 */
 const useMathHtml = (input: string, isInline: boolean): MathHtmlResult => {
   const previousResultRef = useRef<MathHtmlResult | null>(null)
   const katexRef = useRef(ensureKatex())
@@ -41,7 +41,9 @@ const useMathHtml = (input: string, isInline: boolean): MathHtmlResult => {
       previousResultRef.current = result
       return result
     } catch {
-      return previousResultRef.current ?? { html: input, renderMode: 'fallback' }
+      // 引擎在，但这条写不出来（例如 $$ 那行带正文被解析成半截公式）：
+      // 不能把 LaTeX 原文当正文显示，保留上次成功的结果，没有就整块不显示。
+      return previousResultRef.current ?? { html: '', renderMode: 'fallback' }
     }
   }, [input, isInline, katex])
 }
@@ -49,7 +51,8 @@ const useMathHtml = (input: string, isInline: boolean): MathHtmlResult => {
 export const MathBlock = memo(function MathBlock({ value }: { value: string }) {
   const { html, renderMode } = useMathHtml(value, false)
   if (renderMode === 'fallback') {
-    return <p className="ds-markdown-paragraph">{html}</p>
+    // 渲染失败的公式不再回显原文（见 useMathHtml 的 catch）
+    return html ? <p className="ds-markdown-paragraph">{html}</p> : null
   }
   return (
     <span className="katex-display ds-markdown-math">

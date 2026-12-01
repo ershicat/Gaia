@@ -3,7 +3,10 @@ import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
 import {
   attributeSession,
+  beginGenerating,
+  currentAttachmentCapability,
   diagRecord,
+  endGenerating,
   HISTORY_IMPORT_TASK,
   notifyTurnComplete,
   reportProgress,
@@ -13,7 +16,8 @@ import {
 } from '../../platform/index.js'
 import type { ChatModel, CreateMessageRequest } from '../api/types.js'
 import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
-import { cancelUpload, describeUploadError, uploadAttachment, useUploads } from '../attachments.js'
+import { readInlineAttachment, type InlineAttachment } from '../api/inline.js'
+import { cancelUpload, describeUploadError, isInlineServerId, uploadAttachment, useUploads } from '../attachments.js'
 import { useSettings } from '../settings.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
 import * as db from './db.js'
@@ -462,6 +466,30 @@ export const newChat = () => {
   }
 }
 
+/**
+ * 插入一个已完成的会话（分享链接导入用）：先落盘，成功后才进列表并打开。
+ * 失败时不留空会话，返回 false。
+ */
+export const insertImportedSession = async (session: Session): Promise<boolean> => {
+  if (get().importingHistory || !get().ready) {
+    return false
+  }
+  try {
+    await db.saveSession(session)
+  } catch (error) {
+    db.reportStorageError('save imported session')(error)
+    return false
+  }
+  touchSession(session.id)
+  set((state) => ({
+    sessions: sortSessions([toSessionSummary(session), ...state.sessions]),
+    sessionCache: { ...state.sessionCache, [session.id]: session },
+    activeId: session.id,
+  }))
+  trimSessionCache()
+  return true
+}
+
 export const selectSession = (id: string) => {
   if (!get().importingHistory && get().sessions.some((session) => session.id === id)) {
     touchSession(id)
@@ -608,7 +636,8 @@ export const sendMessage = (targetSessionId: string | null) => {
     content: text,
     files: files.map(({ id, serverId, name, size, isImage, mimeType }) => ({
       id,
-      serverId,
+      // 内联占位 id 不落库：切回 DeepSeek 时 serverId 必须是 null 才会重新走到 Files API
+      serverId: isInlineServerId(serverId) ? null : serverId,
       name,
       size,
       isImage,
@@ -826,12 +855,67 @@ const refreshRequest = (sessionId: string, request: Request): Request => {
 }
 
 /**
+ * 内联通道的附件准备：不走 Files API，直接把原件读成 base64 / 正文。
+ * 覆盖面
+ * - 本轮提问的附件：读不出来的在正文里留说明，不拦发送；
+ * - 进入上下文的历史附件：同样读一次（历史轮次可能来自 DeepSeek，本地原件仍在）。
+ * 读不到原件（导入的文档只有元数据）时给一句占位，不让它静默消失。
+ */
+const prepareInlineFiles = async (sessionId: string, request: Request, signal: AbortSignal) => {
+  request = refreshRequest(sessionId, request)
+  const inline = new Map<string, InlineAttachment>()
+  // 刚发出那一轮的原件还在内存队列里、可能尚未落库，先从它取，读不到再回落到 IndexedDB
+  const staging = new Map<string, Blob>()
+  for (const file of pendingFiles.get(sessionId) ?? []) {
+    staging.set(file.id, file.blob)
+  }
+  const loadBlob = async (id: string): Promise<Blob | undefined> =>
+    staging.get(id) ?? (await db.loadFile(id))
+  // 同一份原件可能在多轮里重复出现，按 id 去重只读一次
+  const wanted = new Map<string, FileAttachment>()
+  for (const file of request.question.files) {
+    wanted.set(file.id, file)
+  }
+  for (const [user] of getContextRounds(request.history)) {
+    for (const file of user.files) {
+      wanted.set(file.id, file)
+    }
+  }
+  const items = await Promise.all(
+    [...wanted.values()].map(async (file) => {
+      signal.throwIfAborted()
+      return [
+        file.id,
+        await readInlineAttachment(file.id, file.name, file.mimeType, file.isImage, loadBlob),
+      ] as const
+    })
+  )
+  for (const [id, item] of items) {
+    inline.set(id, item)
+  }
+  const session = getSession(sessionId)
+  const resolve = <T extends Message>(message: T): T =>
+    (session?.messages.find((m) => m.id === message.id) as T | undefined) ?? message
+  return {
+    history: request.history.map(resolve),
+    question: resolve(request.question),
+    prefix: request.prefix,
+    inline,
+  }
+}
+
+/**
  * 发送前补齐附件的 serverId。
  * - 本轮提问的附件并行补齐，任一失败则整体失败，已成功的照常写回，重试时复用成功结果；
  * - 历史轮次（仅进入上下文的）中没有 serverId 的附件，多为导入的图片：从最新的消息往前逐张补传，
  *   失败静默跳过，该附件不进入本次请求，下次发送时再试。
  */
 const prepareFiles = async (sessionId: string, request: Request, signal: AbortSignal) => {
+  const capability = currentAttachmentCapability()
+  // 内联通道不需要 serverId：把原件读成 base64 / 正文，历史轮次与本轮提问共用这一份
+  if (capability.mode === 'inline') {
+    return prepareInlineFiles(sessionId, request, signal)
+  }
   const epoch = historyEpoch
   // 服务端判定 file_id 失效时会清掉会话里的 serverId，先用最新消息替换请求快照，
   // 否则快照里仍是旧 id，补传会直接复用它。
@@ -890,6 +974,8 @@ const prepareFiles = async (sessionId: string, request: Request, signal: AbortSi
     history: request.history.map(resolve),
     question: resolve(request.question),
     prefix: request.prefix,
+    // files-api 通道不需要内联原件；显式给出 undefined，两条分支形状一致
+    inline: undefined as ReadonlyMap<string, InlineAttachment> | undefined,
   }
 }
 
@@ -1054,6 +1140,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     titleRequests.add(controller)
   }
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
+  // 后台输出：生成期间由原生保活（前台服务 + 唤醒锁），切走或黑屏时继续收流
+  beginGenerating()
   let reply = initial
   let frame = 0
   const flush = () => {
@@ -1110,7 +1198,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           useSettings.getState().contextRoundLimit,
           // 时间读数最先，再是各积木放进去的尾部注记（记忆召回等）
           [createTimeContext(prepared.history), ...ctx.tailNotes],
-          ctx.cardNote
+          ctx.cardNote,
+          prepared.inline
         )
         // 诊断用：确认请求带了哪些关键开关（不含正文）
   diagRecord(
@@ -1153,6 +1242,17 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           } else {
             frame ||= requestAnimationFrame(flush)
           }
+        }
+        // 流正常结束却一个内容块都没有：中转站常把上游错误（限流 / 安全过滤 / 超时）
+        // 吞成一条 200 空流，以前只留一个没有内容的气泡——用户看到的就是「空输出」。
+        if (reply.blocks.length === 0) {
+          diagRecord('warn', 'api', '回复为空：流里没有任何内容块')
+          reply = settleReply(reply, 'error', Date.now(), {
+            kind: 'stream',
+            message: '',
+            localMessage: { key: 'replyEmptyOutput' },
+          })
+          break
         }
         reply = settleReply(reply, 'done', Date.now())
         logUsage(reply)
@@ -1207,6 +1307,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     titleRequests.delete(controller)
     streamFlushes.delete(sessionId)
     cancelAnimationFrame(frame)
+    endGenerating()
     updateReply(sessionId, reply)
     set((state) => ({
       streaming: Object.fromEntries(

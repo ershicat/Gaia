@@ -8,8 +8,14 @@ export interface Role {
   avatar: string | null
   /** 系统提示词；支持 {{char}} {{user}} {{cur_date}} {{timezone}} */
   systemPrompt: string
-  /** 0–2；null 表示不传，用服务端默认 */
+  /** 温度 0–2；null 表示不传，用服务端默认 */
   temperature: number | null
+  /**
+   * 回复方式：
+   * - complete（默认，缺省即此）：整段回复，一条气泡
+   * - continuous：连续消息，客户端按句切成多条气泡，并在 system 末尾追加短句约束
+   */
+  replyMode?: 'complete' | 'continuous'
   /** 开场白：该角色的会话首条消息（B3 接线） */
   greeting: string
   /** 技能正文，按顺序拼在 system 之后 */
@@ -55,6 +61,7 @@ export const BUILTIN_GAIA: Role = {
   avatar: null,
   systemPrompt: GAIA_SYSTEM_PROMPT,
   temperature: null,
+  replyMode: 'complete',
   greeting: '',
   skills: [SKILL_CHARACTER_CARD, SKILL_SYSTEM_PROMPT],
   profile: '',

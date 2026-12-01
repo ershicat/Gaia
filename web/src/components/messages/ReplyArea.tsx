@@ -36,6 +36,16 @@ import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js
 import styles from './ReplyArea.module.css'
 import './thinking.markdown.css'
 
+/**
+ * 流式期间思考块只渲染尾部这么多字符。
+ *
+ * Markdown 每次内容变化都会把整段重新解析成 AST（`Markdown.tsx` 的 toMdAst），
+ * 而思考块的正文是「已经累积的全部文字」——实测有用户单条思考涨到 2,793,491 字节 / 10354 个事件，
+ * 等于每帧重新解析几 MB，最后把 WebView 渲染进程撑爆（App 直接退出、没有任何 JS 报错）。
+ * 流式时只画尾部窗口（用 … 标出前面省略），结束后再整段渲染一次。
+ */
+const STREAM_THINKING_TAIL = 20_000
+
 /** 进行中时每秒刷新，用于思考用时与搜索词轮播 */
 const useTicker = (active: boolean, interval: number) => {
   const [tick, setTick] = useState(0)
@@ -128,10 +138,14 @@ const StepItem = ({
       const lastBlock = step.blocks.at(-1)
       const thinking =
         streaming && lastBlock?.startedAt !== undefined && lastBlock.endedAt === undefined
+      const raw = step.blocks.map((block) => block.thinking).join('')
+      // 流式时只把尾部窗口交给 Markdown：整段几 MB 每帧重解析会把渲染进程撑爆
+      const clipped = thinking && raw.length > STREAM_THINKING_TAIL
+      const content = clipped ? `…${raw.slice(-STREAM_THINKING_TAIL)}` : raw
       return (
         <ContentItem isLast={isLast} active={thinking}>
           <Markdown
-            content={step.blocks.map((block) => block.thinking).join('')}
+            content={content}
             loading={thinking}
             cacheKey={`${message.id}-${step.key}`}
             disableLink

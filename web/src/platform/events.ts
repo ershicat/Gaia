@@ -20,6 +20,15 @@ export interface PlatformEvents {
     sessionCard: unknown
     memoryFiles: unknown[]
   }
+  /** 分享链接导入完成（新会话已落盘并打开）：设置页据此退出，让用户直接看到会话 */
+  'shareimport:done': void
+  /**
+   * 分享导入顺手生成的「角色卡」（chara_card_v2 的 JSON 文本）。
+   * 由 shareimport 积木发出、roles 积木接：roles 负责解析、落库，并把夹带的档案卡/记忆交给 memory。
+   */
+  'shareimport:roleCard': { card: string; sourceSessionId: string }
+  /** 上面那张卡的处理结果：ok=false 时 message 是给人看的原因 */
+  'shareimport:roleCardResult': { ok: boolean; message: string }
 }
 
 type AnyHandler = (payload: unknown) => void

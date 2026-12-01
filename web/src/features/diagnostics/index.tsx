@@ -23,6 +23,16 @@ export const diagnostics = defineBlock({
     // 先挂钩子，之后的异常与 console 才进缓冲区
     diagInstall()
     diagRecord('info', 'boot', `v${appVersion()} 启动`)
+    // 壳在渲染进程被系统回收后会带 #renderer-gone 重载页面：把这件事记下来。
+    // 否则用户报「闪退」时日志里什么线索都没有——2026-11-29 那两份诊断就是这样。
+    if (typeof location !== 'undefined' && location.hash.includes('renderer-gone')) {
+      diagRecord('warn', 'shell', '渲染进程被系统回收，壳已重建页面（App 没有退出）')
+      try {
+        history.replaceState(null, '', location.pathname)
+      } catch {
+        // 地址栏改不了也不影响记录
+      }
+    }
     registerCommand('diagnostics.open', openDiagnostics)
     registerBackHandler('diagnostics', 76, () => {
       if (!useDiagnostics.getState().open) {

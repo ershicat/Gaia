@@ -129,13 +129,25 @@ export type ToolUseBlock = { type: 'tool_use'; id: string; name: string; input: 
 
 export type TextBlockParam = { type: 'text'; text: string }
 
+/** 引用 Files API 上传过的文件（DeepSeek 独有通道） */
+export type FileSourceParam = { type: 'file'; file_id: string }
+
+/** 原件直接内联：图片与 PDF 用这个（Anthropic 原生 / OpenAI 兼容的 base64 通道） */
+export type Base64SourceParam = {
+  type: 'base64'
+  media_type: string
+  /** 不含 data: 前缀的 base64 */
+  data: string
+}
+
 /**
- * 文件块：引用经 Files API 上传的文件，图片用 image、其余用 document；
- * 图片请求需带 anthropic-beta: files-api-2025-04-14；扩展模式不支持 document，返回 400。
+ * 文件块：图片用 image、其余用 document。
+ * - files-api：source 为 file_id，图片请求需带 anthropic-beta: files-api-2025-04-14；
+ * - inline：source 为 base64，document 只支持 application/pdf。
  */
 export type FileBlockParam = {
   type: 'image' | 'document'
-  source: { type: 'file'; file_id: string }
+  source: FileSourceParam | Base64SourceParam
 }
 
 /** 接口接受的调用块；历史只回传 kind 为 read_link 的调用 */
@@ -206,6 +218,12 @@ export type MessageUsage = {
   server_tool_use?: { web_search_requests: number; tool_search: number }
 }
 
+/**
+ * 流事件里上报的用量是**可缺失**的：第三方 Anthropic 站常只上报自己支持的字段
+ * （例如 message_delta 只给 output_tokens），消费方按字段合并，缺的沿用上一份。
+ */
+export type UsagePatch = Partial<MessageUsage>
+
 /** content_block_start 携带的初始内容块；工具块已是完整内容 */
 export type OutputBlockStart = TextBlock | ThinkingBlock | ServerToolBlock | ToolUseBlock
 
@@ -221,7 +239,7 @@ export type MessageStreamEvent =
   | {
       type: 'message_start'
       /** id 为不带 msg_ 前缀的 UUID，等于响应头 x-ds-request-id */
-      message: { id: string; model: string; usage?: MessageUsage }
+      message: { id: string; model: string; usage?: UsagePatch }
     }
   | { type: 'content_block_start'; index: number; content_block: OutputBlockStart }
   | { type: 'content_block_delta'; index: number; delta: ContentBlockDelta }
@@ -235,7 +253,7 @@ export type MessageStreamEvent =
         stop_details?: StopDetails
         title?: string
       }
-      usage?: MessageUsage
+      usage?: UsagePatch
     }
   | { type: 'message_stop' }
   | { type: 'ping' }

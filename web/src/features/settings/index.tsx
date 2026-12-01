@@ -1,6 +1,12 @@
-import { defineBlock, registerBackHandler, registerSettingsOpener } from '../../platform/index.js'
+import { defineBlock, on, registerBackHandler, registerSettingsOpener } from '../../platform/index.js'
 import { SettingsPage } from './SettingsPage.js'
-import { goBack, initSettingsUi, openSettingsPage, useSettingsUi } from './store.js'
+import {
+  closeSettingsPage,
+  goBack,
+  initSettingsUi,
+  openSettingsPage,
+  useSettingsUi,
+} from './store.js'
 
 /**
  * 设置积木：整屏竖排设置页（账户/应用/语音/位置/接入/其他）。
@@ -22,6 +28,10 @@ export const settings = defineBlock({
       }
       goBack()
       return true
+    })
+    // 分享链接导入成功后设置页整体退出，用户直接落在刚导入的会话上
+    on('shareimport:done', () => {
+      closeSettingsPage()
     })
   },
   slots: {

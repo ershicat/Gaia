@@ -129,7 +129,13 @@ export const zh = {
   uploadUnsupportedFormat:
     '上传的文件包含暂未支持的文件格式，请转换文件格式后重试。支持 PDF、DOC、XLSX、PPT、图片、文本、代码等。',
   uploadFileStatusFailed: '上传失败',
+  uploadProviderUnsupported: '当前服务商不支持附件上传，请切回 DeepSeek 官方',
+  uploadInlineHint: '当前服务商只能发图片与文本类文件；PDF 与 Office 文档请切回 DeepSeek 官方',
+  uploadInlineNoOfficeHint: '当前服务商只能发图片、PDF 与文本类文件；Office 文档请切回 DeepSeek 官方',
+  uploadImageOnlyHint: '当前服务商只能发图片',
   uploadRetry: '{message}，点击重试',
+  replyEmptyOutput:
+    '服务商这次没有返回任何内容（可能被上游限流、安全过滤，或被中转站中断），可以点「重新生成」再试',
   chatInputPlaceholderChat: '发消息或按住说话',
   deactivatedThinkTooltip: '先思考后回答，解决推理问题',
   thinkingSwitch: '深度思考',

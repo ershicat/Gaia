@@ -8,6 +8,10 @@ export type FileSink = (name: string, base64: string) => void
 
 let sink: FileSink | null = null
 let sharer: FileSink | null = null
+let deleter: FileDeleter | null = null
+
+/** 删除之前落盘的同名文件（自动备份轮换用）；失败静默，调用方只当尽力而为 */
+export type FileDeleter = (name: string) => void
 
 export const registerFileSink = (fn: FileSink): void => {
   sink = fn
@@ -41,3 +45,18 @@ export const shareFile = (name: string, base64: string): boolean => {
 }
 
 export const hasFileSharer = (): boolean => sharer !== null
+
+/** 轮换清理：删掉最早那份快照，避免「下载/Gaia」无限膨胀 */
+export const registerFileDeleter = (fn: FileDeleter): void => {
+  deleter = fn
+}
+
+export const deleteFile = (name: string): boolean => {
+  if (!deleter) {
+    return false
+  }
+  deleter(name)
+  return true
+}
+
+export const hasFileDeleter = (): boolean => deleter !== null

@@ -34,6 +34,7 @@ const setState = useRoles.setState
 /** 老数据没有背景字段：读出来补齐默认值，界面上就不用到处判空 */
 const normalizeRole = (role: Role): Role => ({
   ...role,
+  replyMode: role.replyMode === 'continuous' ? 'continuous' : 'complete',
   background: role.background ?? null,
   backgroundOpacity:
     typeof role.backgroundOpacity === 'number' ? role.backgroundOpacity : 1,
@@ -141,6 +142,7 @@ export const createRole = (): Role => {
     avatar: null,
     systemPrompt: '',
     temperature: null,
+    replyMode: 'complete',
     greeting: '',
     skills: [],
     profile: '',

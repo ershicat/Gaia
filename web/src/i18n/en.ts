@@ -137,7 +137,16 @@ export const en = {
   uploadUnsupportedFormat:
     'The selected files include unsupported formats. Please convert them and try again. Supported: PDF, DOC, XLSX, PPT, images, text, code, and more.',
   uploadFileStatusFailed: 'Upload failed',
+  uploadProviderUnsupported:
+    'The current provider does not support attachments. Switch back to DeepSeek official.',
+  uploadInlineHint:
+    'This provider accepts images and text files only. Switch back to DeepSeek official for PDF and Office files.',
+  uploadInlineNoOfficeHint:
+    'This provider accepts images, PDF and text files. Switch back to DeepSeek official for Office files.',
+  uploadImageOnlyHint: 'This provider accepts images only.',
   uploadRetry: '{message}. Click to retry',
+  replyEmptyOutput:
+    'The provider returned no content this time (upstream rate limit, safety filter, or the relay cut the stream). Tap regenerate to retry.',
   chatInputPlaceholderChat: 'Send a message or hold to talk',
   deactivatedThinkTooltip: 'Think before responding to solve reasoning problems',
   thinkingSwitch: 'DeepThink',

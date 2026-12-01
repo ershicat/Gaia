@@ -1,12 +1,15 @@
 import {
   defineBlock,
+  on,
   registerBackHandler,
   registerCommand,
   registerSessionAttributor,
   registerTurnCompleteHandler,
 } from '../../platform/index.js'
 import { rolesMiddleware } from './middleware.js'
+import { acceptRoleCard } from './inbox.js'
 import { applyActiveBackground } from './background.js'
+import { ingestRoleCardFromReply } from './replyCard.js'
 import { roleSessionFilter, sedimentProfile } from './sediment.js'
 import {
   activeRole,
@@ -42,10 +45,16 @@ export const roles = defineBlock({
     registerSessionAttributor(roleAttribution)
     registerTurnCompleteHandler((sessionId) => {
       void sedimentProfile(sessionId)
+      // 内置 Gaia 的角色卡技能会吐 ```gaia-role 代码块：这里收下并入库
+      void ingestRoleCardFromReply(sessionId)
     })
     registerCommand('roles.manage', () => openPage('manage'))
     registerCommand('roles.pick', () => openPage('pick'))
     registerCommand('roles.editActive', () => openEditor(activeRole().id))
+    // 分享导入顺带生成的角色卡：解析 + 落库 + 夹带档案/记忆，并切到该角色（装配层随即开新会话）
+    on('shareimport:roleCard', (payload) => {
+      void acceptRoleCard(payload)
+    })
     // 返回键：编辑页先回管理页，其余弹层直接关
     registerBackHandler('roles', 60, () => {
       const page = useRoles.getState().page

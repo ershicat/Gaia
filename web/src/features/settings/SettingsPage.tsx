@@ -12,6 +12,7 @@ import {
   setMemoryModel,
   setModel,
   setSessionCard,
+  setShowRoundCost,
   setThemePreference,
   setTitlePrompt,
   setTtsVoice,
@@ -203,6 +204,7 @@ const ChatPage = () => {
   const autoCompress = useSettings((state) => state.autoCompress)
   const compressThreshold = useSettings((state) => state.compressThreshold)
   const sessionCard = useSettings((state) => state.sessionCard)
+  const showRoundCost = useSettings((state) => state.showRoundCost)
   const [rounds, setRounds] = useState(String(roundLimit))
   const [prompt, setPrompt] = useState(titlePrompt)
   const [threshold, setThreshold] = useState(String(compressThreshold))
@@ -281,6 +283,20 @@ const ChatPage = () => {
           关系、世界要点、剧情进度、未完成线索。只取开头 8k + 最近 16k token 做样本，一次约 2~5 分钱，
           之后每 20 轮更新一次（约 2 分钱）。档案放在固定窗口之后，不影响提示词缓存；
           关掉后不再新建，已有档案也不再注入。档案可在「设置 → 记忆」里查看、重建或删除。
+        </div>
+      </div>
+
+      <div className={styles.block} style={{ marginTop: 16 }}>
+        <label className={styles.switchRow}>
+          <input
+            type="checkbox"
+            checked={showRoundCost}
+            onChange={(event) => setShowRoundCost(event.target.checked)}
+          />
+          <span>显示本轮消耗</span>
+        </label>
+        <div className={styles.tip}>
+          在底部状态栏显示本轮估算费用（仅 DeepSeek 官方；按官方单价估算，仅供参考）。
         </div>
       </div>
 

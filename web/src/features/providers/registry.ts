@@ -6,7 +6,7 @@
  * 2. 地址与模型会变，模型列表优先运行时拉 /models，fixedModels 只给 DeepSeek 用；
  * 3. 聊天路径与协议绑定：OpenAI 兼容 = /chat/completions，Anthropic 原生 = /v1/messages。
  */
-import type { ApiProtocol } from '../../platform/index.js'
+import type { ApiProtocol, AttachmentCapability } from '../../platform/index.js'
 
 export type ProviderGroup = 'official-cn' | 'official-intl' | 'aggregator'
 
@@ -27,6 +27,8 @@ export interface Provider {
   contextLimit: number
   /** 是否发送 DeepSeek 专属服务端工具 */
   serverTools: boolean
+  /** 附件通道：files-api（DeepSeek 独有）/ inline（原件 base64 内联）/ none */
+  attachments: AttachmentCapability
   fixedModels?: string[]
   /** 允许用户改地址与协议（只有"自定义网关"） */
   editable?: boolean
@@ -49,6 +51,8 @@ export const DEEPSEEK: Provider = {
   balancePath: '/user/balance',
   contextLimit: 1048576,
   serverTools: true,
+  // 唯一能发 Office 文档、且带版面解析的通道
+  attachments: { mode: 'files-api', pdf: true, office: true },
   fixedModels: ['deepseek-flash', 'deepseek-v4-pro'],
   verified: '2026-11-20',
 }
@@ -71,6 +75,8 @@ const openAi = (
   auth: 'bearer',
   contextLimit,
   serverTools: false,
+  // OpenAI 兼容的对话接口收 image_url（http/https 或 data: base64），不收 PDF、不收 Office
+  attachments: { mode: 'inline', pdf: false, office: false },
   verified: '2026-11-20',
   ...extra,
 })
@@ -102,6 +108,8 @@ export const PROVIDERS: Provider[] = [
     auth: 'x-api-key',
     contextLimit: 200000,
     serverTools: false,
+    // 原生 Messages 接口收 base64 图片与 base64 PDF（document 块），不收 Office
+    attachments: { mode: 'inline', pdf: true, office: false },
     note: '不走 DeepSeek 的服务端工具；输出上限固定 8192',
     verified: '2026-11-20',
   },
@@ -116,6 +124,8 @@ export const PROVIDERS: Provider[] = [
     auth: 'bearer',
     contextLimit: 131072,
     serverTools: false,
+    // 协议由用户选：openai 只发图片，anthropic 原生还能发 PDF。真实能力在 buildTarget 里按协议定
+    attachments: { mode: 'inline', pdf: false, office: false },
     editable: true,
     note: '自建或小众中转站：自填地址，只支持 OpenAI 兼容与 Anthropic 原生两种协议',
     verified: '2026-11-20',

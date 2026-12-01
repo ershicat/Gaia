@@ -16,7 +16,7 @@ export interface UsageStats {
   cacheCreationTokens: number
   /** 缓存命中率（0–1）；没有输入时为 null */
   cacheRate: number | null
-  /** 上下文占用率（输出/上限），仅作参考 */
+  /** 上下文占用率（本轮输入 + 输出 / 上限），仅作参考 */
   contextRate: number
 }
 
@@ -39,13 +39,16 @@ export const lastUsage = (messages: Message[]): UsageStats => {
     const usage = message.usage
     const input = usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens
     const hit = usage.cache_read_input_tokens
+    const limit = contextLimit() || CONTEXT_LIMIT
     return {
       outputTokens: usage.output_tokens,
       inputTokens: input,
       cacheReadTokens: hit,
       cacheCreationTokens: usage.cache_creation_input_tokens,
       cacheRate: input > 0 ? hit / input : null,
-      contextRate: usage.output_tokens / contextLimit(),
+      // 上下文占用 = 本轮真正送进上下文的全部 token（输入含缓存读写 + 输出），
+      // 不是"输出占上限"——那个分子只有几百 token，百分比永远贴着 0。
+      contextRate: (input + usage.output_tokens) / limit,
     }
   }
   return EMPTY

@@ -1,10 +1,18 @@
 .bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   padding: 6px 4px 2px;
   font-size: 12px;
   line-height: 16px;
-  text-align: center;
   opacity: 0.55;
+}
+
+/* 每个字段不可断，只在字段之间换行；窄屏两行也不会把「上下文」拆开 */
+.part {
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.part:not(:last-child)::after {
+  content: ' · ';
 }

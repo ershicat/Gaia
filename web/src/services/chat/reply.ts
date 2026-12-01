@@ -3,9 +3,13 @@ import type {
   FileBlockParam,
   MessageParam,
   MessageStreamEvent,
+  MessageUsage,
   OutputBlockStart,
   TextBlockParam,
+  UsagePatch,
 } from '../api/types.js'
+import type { InlineAttachment } from '../api/inline.js'
+import { inlineNote } from '../api/inline.js'
 import type {
   AssistantMessage,
   FileAttachment,
@@ -16,20 +20,58 @@ import type {
 } from './types.js'
 
 /**
- * 文件按 Files API 的 file_id（附件的 serverId）引用：图片用 image 块，其余用 document 块。
- * 发送前 streamReply 会先补齐 serverId；仍为 null 的是本地没有原件的附件，不进入请求。
+ * 文件块：两条通道共用同一处装配。
+ * - files-api：按 file_id（附件的 serverId）引用，图片用 image、其余用 document；
+ * - inline：用已读好的 base64，图片与 PDF 走内容块，其余在调用方拼成文字。
+ * inline 里读不到原件的项不进内容块，改由 inlineNotes 在正文里留一句说明。
  */
-const toFileBlocks = (files: FileAttachment[]): FileBlockParam[] =>
-  files.flatMap(({ serverId, isImage }) =>
-    serverId
-      ? [
-          {
-            type: isImage ? 'image' : 'document',
-            source: { type: 'file', file_id: serverId },
-          },
-        ]
-      : []
-  )
+const toFileBlocks = (
+  files: FileAttachment[],
+  inline?: ReadonlyMap<string, InlineAttachment>
+): FileBlockParam[] => {
+  const blocks: FileBlockParam[] = []
+  for (const { id, serverId, isImage } of files) {
+    if (inline) {
+      const item = inline.get(id)
+      if (!item?.dataUrl) {
+        continue
+      }
+      const comma = item.dataUrl.indexOf(',')
+      const colon = item.dataUrl.indexOf(':')
+      const semi = item.dataUrl.indexOf(';')
+      blocks.push({
+        type: isImage ? 'image' : 'document',
+        source: {
+          type: 'base64',
+          media_type: item.dataUrl.slice(colon + 1, semi),
+          data: item.dataUrl.slice(comma + 1),
+        },
+      })
+      continue
+    }
+    if (serverId) {
+      blocks.push({
+        type: isImage ? 'image' : 'document',
+        source: { type: 'file', file_id: serverId },
+      })
+    }
+  }
+  return blocks
+}
+
+/** inline 通道里那些没进内容块的文件：正文里补一句，别让它们静默消失 */
+const inlineNotes = (
+  files: FileAttachment[],
+  inline: ReadonlyMap<string, InlineAttachment> | undefined
+): string[] => {
+  if (!inline) {
+    return []
+  }
+  return files.flatMap(({ id }) => {
+    const item = inline.get(id)
+    return item ? [inlineNote(item)] : []
+  })
+}
 
 const toReplyBlock = (block: OutputBlockStart, now: number): ReplyBlock | null => {
   switch (block.type) {
@@ -66,6 +108,25 @@ const updateBlock = (
 }
 
 /**
+ * 用量按字段合并：服务端可能只在 message_start 报输入侧、只在 message_delta 报最终输出
+ * （真实 Anthropic 就是这样），两边缺的字段沿用上一份，别把已经拿到的命中数覆盖成 0。
+ */
+const mergeUsage = (base: MessageUsage | undefined, patch: UsagePatch | undefined): MessageUsage | undefined => {
+  if (!patch) {
+    return base
+  }
+  const merged: MessageUsage = {
+    input_tokens: patch.input_tokens ?? base?.input_tokens ?? 0,
+    cache_creation_input_tokens:
+      patch.cache_creation_input_tokens ?? base?.cache_creation_input_tokens ?? 0,
+    cache_read_input_tokens: patch.cache_read_input_tokens ?? base?.cache_read_input_tokens ?? 0,
+    output_tokens: patch.output_tokens ?? base?.output_tokens ?? 0,
+  }
+  const serverToolUse = patch.server_tool_use ?? base?.server_tool_use
+  return serverToolUse ? { ...merged, server_tool_use: serverToolUse } : merged
+}
+
+/**
  * 把一个流式事件合并进回复：只追加可识别的内容块，用本次请求的临时索引映射处理增量。
  * 跳过的块不占位；续写直接追加到已有内容之后，message_delta 更新结束原因与累计用量。
  */
@@ -79,7 +140,7 @@ export const applyEvent = (
     reply.status === 'streaming' ? reply : { ...reply, status: 'streaming' }
   switch (event.type) {
     case 'message_start':
-      return { ...next, usage: event.message.usage ?? next.usage }
+      return { ...next, usage: mergeUsage(next.usage, event.message.usage) }
     case 'content_block_start': {
       blockIndexes.delete(event.index)
       const block = toReplyBlock(event.content_block, now)
@@ -129,7 +190,7 @@ export const applyEvent = (
         ...next,
         stopReason: event.delta.stop_reason,
         stopDetails: event.delta.stop_details,
-        usage: event.usage ?? next.usage,
+        usage: mergeUsage(next.usage, event.usage),
       }
     default:
       return next
@@ -202,12 +263,19 @@ const isUsableReply = (message: Message): message is AssistantMessage =>
   getReplyText(message) !== ''
 
 /**
- * 有文件时用内容块数组：先文件后文本，文件按 Files API 的 file_id 引用。
+ * 有文件时用内容块数组：先文件后文本。
+ * - 文件通道（files-api）按 Files API 的 file_id 引用；
+ * - 内联通道用已读好的 base64，纯文本类与读不到原件的在正文里补说明。
  * note 是本轮附注（时间读数、召回片段），只拼进请求，不写回消息正文。
  */
-const toUserParam = ({ content, files }: UserMessage, note = ''): MessageParam => {
-  const blocks = toFileBlocks(files)
-  const text = note && content ? `${note}\n\n${content}` : note || content
+const toUserParam = (
+  { content, files }: UserMessage,
+  note = '',
+  inline?: ReadonlyMap<string, InlineAttachment>
+): MessageParam => {
+  const blocks = toFileBlocks(files, inline)
+  const notes = inlineNotes(files, inline)
+  const text = [note, ...notes, content].filter(Boolean).join('\n\n')
   return blocks.length === 0
     ? { role: 'user', content: text }
     : {
@@ -328,6 +396,7 @@ export const limitRounds = <T>(rounds: T[], limit: number): T[] => {
  * 失败或没有回答的轮次不进上下文。续写时末尾再带上本轮 assistant。
  * roundLimit > 0 时先按滞回策略丢掉最早的轮次。
  * tailNotes 贴在提问之前：时间读数、本轮召回等每轮可变的内容都在这里，前缀不受影响。
+ * inline 只在服务商走内联通道时传：按附件 id 给出已读好的 base64/正文，历史轮次的附件也走它。
  */
 export const toRequestMessages = (
   history: Message[],
@@ -337,7 +406,8 @@ export const toRequestMessages = (
   latestReminder?: string,
   roundLimit = 0,
   tailNotes: string[] = [],
-  cardNote = ''
+  cardNote = '',
+  inline?: ReadonlyMap<string, InlineAttachment>
 ): MessageParam[] => {
   const messages: MessageParam[] = []
   let previousReminder: string | undefined
@@ -350,11 +420,11 @@ export const toRequestMessages = (
   }
   for (const [user, reply] of limitRounds(getContextRounds(history), roundLimit)) {
     // 历史提问没有文字、附件也都没有 serverId 时，提问为空，连同回答一起省略。
-    if (!user.content && toFileBlocks(user.files).length === 0) {
+    if (!user.content && toFileBlocks(user.files, inline).length === 0 && inlineNotes(user.files, inline).length === 0) {
       continue
     }
     appendReminder(reply.latestReminder)
-    messages.push(toUserParam(user), toAssistantParam(reply))
+    messages.push(toUserParam(user, '', inline), toAssistantParam(reply))
   }
   // 档案卡单独一条 user 消息，紧跟在固定窗口之后：它是动态内容（会随剧情更新），
   // 所以不进 system；但也不并进当前提问，免得被当成这一轮说的话。
@@ -369,7 +439,7 @@ export const toRequestMessages = (
     .map((item) => item.trim())
     .filter(Boolean)
     .join('\n\n')
-  messages.push(toUserParam(question, note ? `<附注>\n${note}\n</附注>` : ''))
+  messages.push(toUserParam(question, note ? `<附注>\n${note}\n</附注>` : '', inline))
   if (prefix?.prefix) {
     const assistant = toAssistantParam(prefix, true, thinking)
     // 没有非空白正文或有效思考时直接重发原问题，避免服务端拒绝空 Prefill。

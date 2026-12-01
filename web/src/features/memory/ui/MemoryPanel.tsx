@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Button } from '../../../components/base/Button.js'
 import { Modal } from '../../../components/base/Modal.js'
-import { chat, hasChatBridge, numberOption, runCommand } from '../../../platform/index.js'
+import { activeRoleId, chat, hasChatBridge, numberOption, runCommand } from '../../../platform/index.js'
 import { useSettings } from '../../../services/settings.js'
 import { KEEP_RECENT_TURNS, TRIGGER_TURNS } from '../budget.js'
 import type { MemoryFile } from '../files.js'
@@ -35,7 +35,7 @@ const FileEditor = ({ file, onClose }: { file: MemoryFile; onClose: () => void }
             variant="dangerOutlined"
             size="m"
             onClick={() => {
-              void removeMemoryFile(draft.path).then(onClose)
+              void removeMemoryFile(draft.roleId, draft.path).then(onClose)
             }}
           >
             删除
@@ -82,7 +82,7 @@ const FileEditor = ({ file, onClose }: { file: MemoryFile; onClose: () => void }
 export const MemoryPanel = () => {
   const open = useMemory((state) => state.panelOpen)
   const summaries = useMemory((state) => state.summaries)
-  const files = useMemory((state) => state.files)
+  const allFiles = useMemory((state) => state.files)
   const consolidating = useMemory((state) => state.consolidating)
   const lastRun = useMemory((state) => state.lastRun)
   const autoCompress = useSettings((state) => state.autoCompress)
@@ -92,6 +92,11 @@ export const MemoryPanel = () => {
   const cardBuilding = useMemory((state) => state.cardBuilding)
   const [editing, setEditing] = useState<string | null>(null)
   const sessionId = hasChatBridge() ? chat().activeSessionId() : null
+  // 面板只列「本角色能看到的」：全局（画像 / 偏好）+ 本角色，和注入逻辑保持一致
+  const roleId = hasChatBridge()
+    ? (chat().getSession(sessionId ?? '')?.roleIds?.[0] ?? activeRoleId())
+    : undefined
+  const files = allFiles.filter((file) => file.roleId === undefined || file.roleId === roleId)
   const record = sessionId ? summaries[sessionId] ?? summaryOf(sessionId) : undefined
   const card = sessionId ? cards[sessionId] : undefined
   const building = sessionId ? cardBuilding.includes(sessionId) : false

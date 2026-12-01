@@ -1,0 +1,28 @@
+.stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+/* 默认（无气泡主题）时这就是普通段落；选了 QQ/微信/玻璃气泡后由主题规则接管形状 */
+.bubble {
+  max-width: calc(100% - 8px);
+}
+
+/**
+ * 分流时把上游那颗外层气泡摘成透明容器。
+ * 外层是上游的 `[data-bubble="ai"]`，主题会把整块画成一颗气泡；
+ * 不摘掉就变成"多条气泡套在一个大泡泡里"。
+ * 这里的 !important 是被主题规则（html[data-gaia-bubble=…] [data-bubble=ai]）的优先级逼的，
+ * 作用范围只有本积木自己打上标记的那一个元素。
+ */
+:global([data-bubble='ai'][data-continuous-host]) {
+  display: contents !important;
+  width: auto !important;
+  max-width: none !important;
+  padding: 0 !important;
+  border-radius: 0 !important;
+  background: none !important;
+  box-shadow: none !important;
+}

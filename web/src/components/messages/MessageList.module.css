@@ -35,3 +35,21 @@
   margin: 0 auto;
   padding-bottom: 24px;
 }
+
+/* 超长会话只渲染最近一批时，顶部的「显示更早」入口 */
+.earlier {
+  display: block;
+  margin: 8px auto 12px;
+  padding: 6px 16px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.earlier:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}

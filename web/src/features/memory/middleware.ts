@@ -1,5 +1,6 @@
 import type { RequestMiddleware } from '../../platform/index.js'
-import { chat, hasChatBridge, numberOption } from '../../platform/index.js'
+import { activeRoleId, chat, hasChatBridge, numberOption } from '../../platform/index.js'
+import type { Message } from '../../services/chat/types.js'
 import { useSettings } from '../../services/settings.js'
 import {
   ARCHIVE_PREFIX,
@@ -12,9 +13,39 @@ import {
 import { renderCard } from './card.js'
 import { recallArchive, recallMemoryFiles, renderArchiveHits, renderMemoryHits } from './memoryRecall.js'
 import { recall } from './recall.js'
-import { cardOf, memoryFiles, summaryOf } from './store.js'
+import { cardOf, memoryFilesFor, summaryOf } from './store.js'
 
 const sessionCardEnabled = (): boolean => useSettings.getState().sessionCard
+
+/**
+ * 当前分支上的消息。
+ * 重新生成留下的兄弟版本不是「历史」：它们和当前提问属于同一轮。若把它们当历史，
+ * 超过「保留最近 8 轮」后最早那条重新生成的回答会被召回成「历史片段」塞回请求里，
+ * 模型于是照着它再复述一遍 —— 表现就是重生成到第 9 次以后一直重复第一条的内容。
+ */
+const branchMessages = (sessionId: string): Message[] => {
+  const session = chat().getSession(sessionId)
+  if (!session) {
+    return []
+  }
+  // 未规范化过的会话没有分支信息（导入的旧数据），本身就是线性的
+  if (session.rootMessageId === undefined) {
+    return session.messages
+  }
+  const byId = new Map(session.messages.map((message) => [message.id, message]))
+  const path: Message[] = []
+  let id: string | null = session.rootMessageId
+  while (id) {
+    const message = byId.get(id)
+    if (!message) {
+      break
+    }
+    path.push(message)
+    byId.delete(id)
+    id = message.selectedChildId ?? null
+  }
+  return path
+}
 
 /**
  * 记忆中间件：只做五件事
@@ -32,12 +63,14 @@ export const memoryMiddleware: RequestMiddleware = (ctx) => {
   if (!hasChatBridge()) {
     return
   }
-  // 记忆召回不依赖历史条数：新会话的第一条消息也该带上相关事实与原话
-  const files = memoryFiles()
+  // 记忆召回不依赖历史条数：新会话的第一条消息也该带上相关事实与原话。
+  // 只取「本角色能看到的」：全局（画像 / 偏好）+ 本角色，别的角色的记忆不进来。
+  const roleId = chat().getSession(ctx.sessionId)?.roleIds?.[0] ?? activeRoleId()
+  const files = memoryFilesFor(roleId)
   const memoryNote = renderMemoryHits(recallMemoryFiles(files, ctx.question))
   const archiveNote = renderArchiveHits(recallArchive(files, ctx.question))
   const recallNotes = [memoryNote, archiveNote].filter(Boolean)
-  const messages = chat().getMessages(ctx.sessionId)
+  const messages = branchMessages(ctx.sessionId)
   if (messages.length === 0) {
     return recallNotes.length > 0
       ? { ...ctx, tailNotes: [...ctx.tailNotes, ...recallNotes] }

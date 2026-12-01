@@ -5,8 +5,10 @@ import { defineConfig } from '@rspack/cli'
 import { rspack, type Configuration } from '@rspack/core'
 
 const dev = process.env.NODE_ENV !== 'production'
-// 编译靶子按 Android 11 自带 WebView（Chromium 87）走，2020–2021 年的机器不会再更新
-const targets = ['chrome >= 87', 'edge >= 87', 'safari >= 14', 'firefox >= 78']
+// 编译靶子按 Android 7.0 自带 WebView（Chromium 51）走 —— 这是包自己的 minSdk 24 能装到的最老内核。
+// 别再往上抬：Chromium 87 那会儿 swc 会原样保留 `?.` / `??`，而它们要 80 才认，
+// 一加载主包就 SyntaxError（老机上只剩启动兜底页，用户截图 `Unexpected token ?`）。
+const targets = ['chrome >= 51', 'edge >= 87', 'safari >= 14', 'firefox >= 78']
 const root = path.dirname(fileURLToPath(import.meta.url))
 const { version } = JSON.parse(
   readFileSync(new URL('./package.json', import.meta.url), 'utf8')

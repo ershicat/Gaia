@@ -98,12 +98,18 @@ sessionFilters: [ (list) => list.filter(s => roleOf(s) === activeRole()) ]
 
 ```ts
 window.__GAIA_CONFIG__  // 只读：apiBase / apiKey(仅有无) / roles / activeRole / user / flags / appVersion
-window.__GAIA_BRIDGE__  // 命令：share / pickAttach / navigate / log / appVersion（全部可选）
+window.__GAIA_BRIDGE__  // 命令：share / pickAttach / navigate / log / appVersion / keepAlive（全部可选）
 window.__GAIA_EVENTS__  // 事件：rolesChanged / userChanged / prefsChanged / importProgress
 ```
 
-原生代码：`MainActivity`（唯一 Activity）+ `LocalServer`（静态资源 + `/__gaia/config.js`）。
+原生代码：`MainActivity`（唯一 Activity）+ `LocalServer`（静态资源 + `/__gaia/config.js`）+ `KeepAliveService`（生成期前台服务）。
 端口固定 **47831**：origin 变了 IndexedDB 就"看不见"，所以必须固定；刻意避开旧包的 47821，防止两个包同机抢端口导致 origin 漂移。
+
+**同源转发与原生缓存流**（都在 `LocalServer` 里，页面同源调用，没有 CORS）：
+- `/__gaia/proxy`：把请求从原生转发出去（不带 Origin），用于拒绝网页端的中转站；
+- `/__gaia/stream/{ping,open,read,close}`：聊天请求改由原生收流并缓冲，页面按偏移取字节。
+  页面被切到后台后 WebView 会掐掉自己那条流（实测，见 `功能库.md` §7.2），所以「后台输出」只能靠这条通道；
+  生成期同时有 `KeepAliveService` 前台服务 + `Gaia:generating` 唤醒锁，`beginGenerating/endGenerating`（`platform/awake.ts`）负责开合。
 
 **运维通道**：启动时可以用 intent extra 写入配置，免去在手机上逐字输入。
 ```powershell

@@ -9,8 +9,11 @@ import {
 import { useTranslate } from '../../../i18n/index.js'
 import {
   HISTORY_IMPORT_TASK,
+  isEnabled,
   progressOf,
+  runCommand,
   saveFile,
+  Slot,
   subscribeProgress,
 } from '../../../platform/index.js'
 import { exportHistory } from '../../../services/chat/backup.js'
@@ -80,6 +83,9 @@ export const DataPage = () => {
 
   return (
     <>
+      {/* 自动备份这类只读状态行由积木注入（backup 积木）；没有积木时这里什么都不渲染 */}
+      <Slot name="settings.data.row" payload={{}} />
+
       <div className={styles.card} style={{ marginTop: 16 }}>
         <Row label="我共享的链接" value="暂无共享链接" />
         <Row
@@ -91,6 +97,17 @@ export const DataPage = () => {
             }
           }}
         />
+        {isEnabled('shareimport') ? (
+          <Row
+            label="导入分享链接"
+            value="从 DeepSeek 分享链接"
+            onClick={() => {
+              if (!busy) {
+                runCommand('shareImport.open')
+              }
+            }}
+          />
+        ) : null}
         <Row
           label={exporting ? '正在打包…' : '导出所有历史对话'}
           value={status || undefined}

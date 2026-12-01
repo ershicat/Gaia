@@ -28,6 +28,8 @@ type Settings = {
   memoryModel: ChatModel | null
   /** 会话档案卡（防 OOC）：默认关；打开后 ≥40 轮的长会话在首次发送时建一次档案 */
   sessionCard: boolean
+  /** 底部状态栏是否显示本轮估算费用（仅 DeepSeek 官方） */
+  showRoundCost: boolean
   locale: Locale
   themePreference: ThemePreference
   location: UserLocation | null
@@ -47,6 +49,7 @@ const KEYS = {
   compressThreshold: 'gaia:compress-threshold',
   memoryModel: 'gaia:memory-model',
   sessionCard: 'gaia:session-card',
+  showRoundCost: 'gaia:show-round-cost',
   locale: 'chat-demo:locale',
   location: 'chat-demo:location',
   themePreference: 'chat-demo:theme-preference',
@@ -168,6 +171,7 @@ export const useSettings = create<Settings>(() => ({
   compressThreshold: initialCompressThreshold(),
   memoryModel: initialMemoryModel(),
   sessionCard: read(KEYS.sessionCard) === 'true',
+  showRoundCost: read(KEYS.showRoundCost) !== 'false',
   locale: initialLocale(),
   location: initialLocation(),
   themePreference: initialThemePreference(),
@@ -218,6 +222,11 @@ export const setCompressThreshold = (threshold: number) => {
 export const setSessionCard = (sessionCard: boolean) => {
   write(KEYS.sessionCard, String(sessionCard))
   useSettings.setState({ sessionCard })
+}
+
+export const setShowRoundCost = (showRoundCost: boolean) => {
+  write(KEYS.showRoundCost, String(showRoundCost))
+  useSettings.setState({ showRoundCost })
 }
 
 export const setMemoryModel = (memoryModel: ChatModel | null) => {

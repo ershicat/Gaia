@@ -25,7 +25,7 @@ import { Tooltip } from '../base/Tooltip.js'
 import { ensureApiKey } from '../settings/settingsDialogState.js'
 import { DragMask, useFileDrop } from './DragMask.js'
 import { showToast } from '../base/toastState.js'
-import { ACCEPT, useUploads } from '../../services/attachments.js'
+import { ACCEPT, supportsFileUpload, useUploads } from '../../services/attachments.js'
 import { DraftAttachments } from './DraftAttachments.js'
 import { AttachPanel, type AttachKind } from './AttachPanel.js'
 import { IconCloseOutline24, IconKeyboardOutline24, IconPlusOutline24 } from './inputIcons.js'
@@ -189,6 +189,13 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
 
   const pickAttach = (kind: AttachKind) => {
     setAttachOpen(false)
+    if (!supportsFileUpload()) {
+      // 这个服务商完全没有附件通道（例如纯文本中转站）：连选择器都不打开，直接说明原因
+      showToast({ key: 'uploadProviderUnsupported' })
+      return
+    }
+    // 有通道就正常开：内联通道支持哪些类型由 validateFiles 在选完之后逐类判断，
+    // 这里不预先弹提示——紧接着拉起选择器会把 toast 盖住，用户根本看不到
     const input =
       kind === 'camera'
         ? cameraRef.current

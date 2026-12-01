@@ -17,14 +17,28 @@ export type UserLocation = {
 }
 
 const regions = new Set(regionCodes)
+
+/** 老 WebView 没有 Intl.DisplayNames（Chromium 81 起才有，ICU 被裁剪的机型也会缺）；
+ *  在模块顶层直接 new 会在启动时抛 TypeError，整页白屏（用户截图 `Intl.DisplayNames is not a constructor`） */
+const createRegionNames = (locale: 'zh-CN' | 'en-US'): Intl.DisplayNames | null => {
+  if (typeof Intl.DisplayNames !== 'function') {
+    return null
+  }
+  try {
+    return new Intl.DisplayNames([locale], { type: 'region' })
+  } catch {
+    return null
+  }
+}
+
 const regionNames = {
-  'zh-CN': new Intl.DisplayNames(['zh-CN'], { type: 'region' }),
-  'en-US': new Intl.DisplayNames(['en-US'], { type: 'region' }),
+  'zh-CN': createRegionNames('zh-CN'),
+  'en-US': createRegionNames('en-US'),
 }
 
 export const getRegionName = (code: string, locale: 'zh-CN' | 'en-US'): string =>
   regions.has(code)
-    ? (regionNameOverrides[locale][code] ?? regionNames[locale].of(code) ?? code)
+    ? (regionNameOverrides[locale][code] ?? regionNames[locale]?.of(code) ?? code)
     : ''
 
 export const normalizeLocation = (value: unknown): UserLocation | null => {

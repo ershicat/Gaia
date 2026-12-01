@@ -3,6 +3,7 @@ import type {
   MessageStreamEvent,
   OutputBlockStart,
   TextCitation,
+  UsagePatch,
 } from './types.js'
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -165,11 +166,31 @@ const readDelta = (value: unknown): ContentBlockDelta | null => {
   }
 }
 
-const isUsage = (value: unknown) =>
-  isRecord(value) &&
-  ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens'].every(
-    (key) => typeof value[key] === 'number' && Number.isFinite(value[key])
-  )
+const USAGE_FIELDS = [
+  'input_tokens',
+  'cache_creation_input_tokens',
+  'cache_read_input_tokens',
+  'output_tokens',
+] as const
+
+/**
+ * 服务端 usage 的可缺失形态：只收下出现过的数值字段，缺的留给消费方按字段合并。
+ * 以前要求四个字段全在，第三方 Anthropic 站少报一项（或 message_delta 只报 output_tokens）
+ * 就会整份 usage 被丢掉，命中率与 token 数因此恒为 0。
+ */
+const readUsage = (value: unknown): UsagePatch | null => {
+  if (!isRecord(value)) {
+    return null
+  }
+  const patch: UsagePatch = {}
+  for (const key of USAGE_FIELDS) {
+    const count = value[key]
+    if (typeof count === 'number' && Number.isFinite(count) && count >= 0) {
+      patch[key] = count
+    }
+  }
+  return Object.keys(patch).length > 0 ? patch : null
+}
 
 /** 未识别或无法安全消费的事件静默丢弃，不影响后续有效内容与正常结束。 */
 export const readMessageEvent = (value: unknown): MessageStreamEvent | null => {
@@ -185,7 +206,7 @@ export const readMessageEvent = (value: unknown): MessageStreamEvent | null => {
         ...value,
         message: {
           ...value.message,
-          usage: isUsage(value.message.usage) ? value.message.usage : undefined,
+          usage: readUsage(value.message.usage) ?? undefined,
         },
       } as MessageStreamEvent
     case 'content_block_start': {
@@ -220,7 +241,7 @@ export const readMessageEvent = (value: unknown): MessageStreamEvent | null => {
           ...value.delta,
           title: isOptionalString(value.delta.title) ? value.delta.title : undefined,
         },
-        usage: isUsage(value.usage) ? value.usage : undefined,
+        usage: readUsage(value.usage) ?? undefined,
       } as MessageStreamEvent
     case 'message_stop':
       break

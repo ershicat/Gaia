@@ -32,6 +32,14 @@ import styles from './MessageList.module.css'
 /** 距底部小于该值时视为在底部，流式内容增长时跟随 */
 const STICKY_THRESHOLD = 40
 const EMPTY_VERSIONS: MessageVersions = { ids: [], index: -1 }
+/**
+ * 一次最多渲染多少条消息。
+ *
+ * 会话很长时（实测有导入进来的 9000+ 条会话）全量 map 会一次性铺出几万个 DOM 节点，
+ * 把 WebView 渲染进程撑爆——表现是 App 直接退出、诊断日志里一条报错都没有（2026-11-29 用户闪退）。
+ * 这里只画最近一批，更早的点顶部按钮往前放。
+ */
+const RENDER_BATCH = 200
 
 export const MessageList = ({
   session,
@@ -49,6 +57,14 @@ export const MessageList = ({
   const scrollTopRef = useRef(0)
   const restoreScrollRef = useRef<{ messageId: string; top: number } | null>(null)
   const messages = getVisibleMessages(session)
+  // 超长会话只渲染最近一批，切换会话时回到默认批大小
+  const [renderCount, setRenderCount] = useState(RENDER_BATCH)
+  const expandAnchorRef = useRef<number | null>(null)
+  useEffect(() => {
+    setRenderCount(RENDER_BATCH)
+  }, [session.id])
+  const hiddenCount = Math.max(0, messages.length - renderCount)
+  const rendered = hiddenCount > 0 ? messages.slice(hiddenCount) : messages
   const [previousVersions, setPreviousVersions] = useState(() =>
     buildMessageVersions(session, new Map())
   )
@@ -67,6 +83,24 @@ export const MessageList = ({
       scrollTopRef.current = el.scrollTop
     }
   }, [])
+
+  /** 往前放一批：插在上面的内容会把当前位置顶下去，先记「离底部多远」再把位置补回来 */
+  const expandEarlier = useCallback(() => {
+    const el = scrollRef.current
+    expandAnchorRef.current = el ? el.scrollHeight - el.scrollTop : null
+    stickyRef.current = false
+    setRenderCount((count) => count + RENDER_BATCH)
+  }, [])
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    const anchor = expandAnchorRef.current
+    if (!el || anchor === null) {
+      return
+    }
+    expandAnchorRef.current = null
+    el.scrollTop = el.scrollHeight - anchor
+  }, [renderCount])
 
   // 内容、键盘和输入框高度变化时，继续遵循当前跟随状态。
   useLayoutEffect(() => {
@@ -139,21 +173,26 @@ export const MessageList = ({
     return () => el.removeEventListener('scroll', onScroll)
   }, [isMobile, scrollToBottom])
 
-  const lastIndex = messages.length - 1
+  const lastIndex = rendered.length - 1
   const uploadRetryId = getUploadRetryId(messages, streaming)
   return (
     <ScrollToBottomContext.Provider value={scrollToBottom}>
       <div ref={isMobile ? undefined : scrollRef} className={styles.container}>
         <div ref={isMobile ? scrollRef : undefined} className={styles.scroll}>
           <div ref={contentRef} className={styles.column}>
-            {messages.map((message, index) =>
+            {hiddenCount > 0 ? (
+              <button type="button" className={styles.earlier} onClick={expandEarlier}>
+                显示更早的 {hiddenCount} 条
+              </button>
+            ) : null}
+            {rendered.map((message, index) =>
               message.role === 'user' ? (
                 <UserMessage
                   key={message.id}
                   sessionId={session.id}
                   message={message}
                   retryUploadId={uploadRetryId}
-                  isFirst={index === 0}
+                  isFirst={index === 0 && hiddenCount === 0}
                   isLast={index === lastIndex || index === lastIndex - 1}
                   busy={streaming}
                   versions={versions.get(message.id) ?? EMPTY_VERSIONS}

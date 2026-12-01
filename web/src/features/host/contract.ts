@@ -36,8 +36,12 @@ export interface HostBridge {
   pickAttach?: (kind: 'camera' | 'gallery' | 'file') => void
   /** 把字节落盘到手机（base64），用于导出历史 ZIP */
   saveFile?: (name: string, base64: string) => void
+  /** 删掉之前落盘的同名文件（自动备份轮换用） */
+  deleteSavedFile?: (name: string) => void
   /** 落盘后立刻拉起系统转发面板（诊断日志发给开发者用） */
   shareFile?: (name: string, base64: string) => void
+  /** 生成期保活：on=true 起前台服务 + 唤醒锁，false 收掉（切走/黑屏时继续收流） */
+  keepAlive?: (on: boolean) => void
   speak?: (text: string) => void
   share?: (text: string) => void
   navigate?: (to: 'balance' | 'memory') => void

@@ -93,6 +93,19 @@
   gap: 13px;
 }
 
+.section + .section {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid #eef1ef;
+}
+
+.sectionTitle {
+  margin-bottom: 9px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #1f4d3f;
+}
+
 .point {
   display: flex;
   gap: 10px;

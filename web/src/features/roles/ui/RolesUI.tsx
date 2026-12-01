@@ -303,6 +303,7 @@ const RoleEditor = ({
     <Modal
       title={draft.builtin ? '角色设置' : '角色设置'}
       closable
+      dismissible={false}
       onClose={closePage}
       footer={
         <>
@@ -407,6 +408,34 @@ const RoleEditor = ({
         />
         <div className={styles.tip}>
           当前：{followDefault ? '不传' : draft.temperature?.toFixed(1)} · 越低越稳定，越高越发散；只影响措辞
+        </div>
+      </div>
+
+      <div className={styles.field}>
+        <div className={styles.switchRow}>
+          <div className={styles.label}>回复方式</div>
+          <label className={styles.hint}>
+            <input
+              type="radio"
+              name="reply-mode"
+              checked={(draft.replyMode ?? 'complete') === 'complete'}
+              onChange={() => patch({ replyMode: 'complete' })}
+            />{' '}
+            整段
+          </label>
+          <label className={styles.hint}>
+            <input
+              type="radio"
+              name="reply-mode"
+              checked={draft.replyMode === 'continuous'}
+              onChange={() => patch({ replyMode: 'continuous' })}
+            />{' '}
+            连续消息
+          </label>
+        </div>
+        <div className={styles.tip}>
+          整段：一条气泡说完（默认）。连续消息：回复会按句拆成多条气泡，像发微信一样一条条蹦出来；
+          同时会在系统提示词末尾追加一段「说话简短」的约束（静态内容，不影响缓存）
         </div>
       </div>
 

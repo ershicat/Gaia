@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { LinkedMessage, TranslationMessage } from '../i18n/index.js'
+import { currentAttachmentCapability } from '../platform/index.js'
 import { uploadFile } from './api/client.js'
 import { classifyApiError, getUploadErrorInfo, isRetryableApiError } from './api/errors.js'
 import type { FilePurpose } from './api/types.js'
@@ -28,6 +29,9 @@ export const isAcceptedExt = (name: string) => ACCEPTED_EXTS.includes(getFileExt
 /** 需要服务端做版面解析的文档；其余非图片文件（纯文本、代码、表格、电子书）无需解析 */
 const LAYOUT_RECOGNITION_EXTS = new Set(['pdf', 'doc', 'docx', 'ppt', 'pptx'])
 
+/** Office 文档（需要版面解析，只有 Files API 支持） */
+const OFFICE_EXTS = new Set(['doc', 'docx', 'ppt', 'pptx'])
+
 /** 上传时的 purpose：图片不传，PDF 与 Word、PPT 做版面解析，其余按 user_data 上传 */
 export const getUploadPurpose = (name: string, isImage: boolean): FilePurpose | null => {
   if (isImage) {
@@ -42,10 +46,62 @@ const getMaxSizeMB = (file: File) =>
     ? MAX_USER_DATA_SIZE_MB
     : MAX_SIZE_MB
 
-/** 添加前校验：格式 → 大小 → 数量，任一不满足即整批不添加 */
+/**
+ * 这个文件在当前服务商下能不能发出去。
+ * - files-api：全都能发（Office 靠服务端版面解析）
+ * - inline：图片一定能发；PDF 看服务商（Anthropic 原生可以）；Office 与纯文本/代码类一律不行，
+ *   因为内联通道没有文件解析，塞进去只会得到一段读不懂的二进制
+ * - none：什么都不行
+ */
+export const isFileSupported = (file: File): boolean => {
+  const capability = currentAttachmentCapability()
+  if (capability.mode === 'files-api') {
+    return true
+  }
+  if (capability.mode === 'none') {
+    return false
+  }
+  if (isImage(resolveMimeType(file))) {
+    return true
+  }
+  const ext = getFileExt(file.name)
+  if (ext === 'pdf') {
+    return capability.pdf
+  }
+  if (OFFICE_EXTS.has(ext)) {
+    return capability.office
+  }
+  // 其余（txt/md/csv/json 代码等）内联能发，按纯文本塞进正文
+  return true
+}
+
+/** 这个服务商的附件通道是不是完全不支持（决定「+」入口要不要拦） */
+export const supportsFileUpload = (): boolean =>
+  currentAttachmentCapability().mode !== 'none'
+
+/** 附件通道的说明文案，用于入口提示 */
+export const fileSupportHint = (): TranslationMessage => {
+  const capability = currentAttachmentCapability()
+  if (capability.mode === 'none') {
+    return { key: 'uploadProviderUnsupported' }
+  }
+  if (capability.mode === 'inline') {
+    // 内联通道的边界：Office 一定不行；PDF 看服务商；图片与文本类都行
+    return capability.pdf ? { key: 'uploadInlineNoOfficeHint' } : { key: 'uploadInlineHint' }
+  }
+  return { key: 'uploadImageOnlyHint' }
+}
+
+/** 添加前校验：格式 → 服务商支持 → 大小 → 数量，任一不满足即整批不添加 */
 export const validateFiles = (files: File[], currentCount: number): TranslationMessage | null => {
+  if (!supportsFileUpload()) {
+    return { key: 'uploadProviderUnsupported' }
+  }
   if (files.some((file) => !isAcceptedExt(file.name))) {
     return { key: 'uploadUnsupportedFormat' }
+  }
+  if (files.some((file) => !isFileSupported(file))) {
+    return fileSupportHint()
   }
   const oversized = files.find((file) => file.size > getMaxSizeMB(file) * 1024 * 1024)
   if (oversized) {
@@ -163,7 +219,23 @@ const setTask = (id: string, task: UploadTask | null) =>
 
 const pending = new Map<string, { promise: Promise<string>; controller: AbortController }>()
 
-/** 开始（或复用进行中的）上传，返回服务端 file_id；失败时任务记为 error 并抛出原错误 */
+/**
+ * 内联通道的占位 id：只用来让输入框判定"这个附件已就绪"。
+ * 它绝不能当成 Files API 的 file_id 持久化——切回 DeepSeek 时真 id 必须还是 null，才会重新上传。
+ */
+export const INLINE_SERVER_ID = 'inline'
+
+/** 是不是内联占位 id（真 file_id 不会等于这个词） */
+export const isInlineServerId = (id: string | null | undefined): boolean =>
+  id === INLINE_SERVER_ID
+
+/**
+ * 开始（或复用进行中的）上传，返回服务端 file_id；失败时任务记为 error 并抛出原错误。
+ *
+ * 内联通道（OpenAI 兼容 / Anthropic 原生）不发任何请求：原件在发送那一刻才读成 base64，
+ * 这里直接把任务标成完成并给一个本地占位 id。占位 id 不会被当成 file_id 发出去
+ * （请求装配走 inline 分支，只认 base64），但能让输入框照常允许发送。
+ */
 export const uploadAttachment = (
   apiKey: string,
   id: string,
@@ -171,6 +243,10 @@ export const uploadAttachment = (
   name: string,
   isImage: boolean
 ): Promise<string> => {
+  if (currentAttachmentCapability().mode === 'inline') {
+    setTask(id, { status: 'done', serverId: INLINE_SERVER_ID })
+    return Promise.resolve(INLINE_SERVER_ID)
+  }
   const current = pending.get(id)
   if (current) {
     return current.promise
